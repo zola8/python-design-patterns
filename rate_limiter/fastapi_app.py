@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import sys
@@ -39,7 +40,7 @@ state_store = ThreadSafeStateStore()
 stats_manager = StatsManager()
 
 # Read strategy from environment variable (default to sliding_window)
-chosen_strategy = os.getenv("RATE_LIMIT_STRATEGY", "token_bucket").lower()
+chosen_strategy = os.getenv("RATE_LIMIT_STRATEGY", "sliding_window").lower()
 
 if chosen_strategy == Strategy.TOKEN_BUCKET:
     # Token Bucket Config: 10 tokens max, refills at 2 tokens per second
@@ -104,7 +105,7 @@ async def chat_completions(
     stats_manager.record_request(accepted=True)
     logger.info(f"ACCEPTED | client={x_client_id} remaining={result.remaining}/{result.limit}")
 
-    time.sleep(0.05)  # Simulate LLM latency
+    await asyncio.sleep(0.05)  # Simulate LLM latency
 
     return ChatResponse(
         id=f"chatcmpl-{uuid.uuid4().hex[:8]}",
