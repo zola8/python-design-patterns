@@ -1,4 +1,6 @@
 import logging
+import os
+import sys
 import time
 import uuid
 
@@ -11,18 +13,52 @@ from rate_limiter.core import StatsManager
 from rate_limiter.core import ThreadSafeStateStore
 from rate_limiter.models import ChatRequest
 from rate_limiter.models import ChatResponse
-from rate_limiter.rate_lim import rate_limiter
+from rate_limiter.rate_lim import DefaultConfigProvider
+from rate_limiter.rate_lim import RateLimitConfig
+from rate_limiter.rate_lim import SlidingWindowLogLimiter
+from rate_limiter.rate_lim import Strategy
+from rate_limiter.rate_lim import TokenBucketLimiter
 
+# ==========================================
+# 1. Logging & App Setup
+# ==========================================
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s | %(levelname)-8s | %(name)-15s | %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
+    stream=sys.stdout
+)
 logger = logging.getLogger("llm_gateway")
 
-# ==========================================
-# 3. FastAPI App & State
-# ==========================================
 app = FastAPI(title="LLM API Gateway Rate Limiter")
 
-# Initialize our thread-safe components
+# ==========================================
+# 2. Configuration & Initialization
+# ==========================================
 state_store = ThreadSafeStateStore()
 stats_manager = StatsManager()
+
+# Read strategy from environment variable (default to sliding_window)
+chosen_strategy = os.getenv("RATE_LIMIT_STRATEGY", "token_bucket").lower()
+
+if chosen_strategy == Strategy.TOKEN_BUCKET:
+    # Token Bucket Config: 10 tokens max, refills at 2 tokens per second
+    config = RateLimitConfig(
+        strategy=Strategy.TOKEN_BUCKET,
+        limit=10,
+        refill_rate=2.0
+    )
+    rate_limiter = TokenBucketLimiter(state_store, DefaultConfigProvider(config))
+    logger.info("Initialized Rate Limiter: TOKEN BUCKET (Capacity: 10, Refill: 2/sec)")
+else:
+    # Sliding Window Config: 5 requests per 60 seconds
+    config = RateLimitConfig(
+        strategy=Strategy.SLIDING_WINDOW,
+        limit=5,
+        window_seconds=60.0
+    )
+    rate_limiter = SlidingWindowLogLimiter(state_store, DefaultConfigProvider(config))
+    logger.info("Initialized Rate Limiter: SLIDING WINDOW (Limit: 5, Window: 60s)")
 
 
 # ==========================================
@@ -52,24 +88,23 @@ async def chat_completions(
     x_resource_id: str = Header(..., alias="X-Resource-ID")
 ):
     # 1. Check Rate Limit
-    # Note: In a real app, you might pass payload size as 'cost' (e.g., token count)
     result = rate_limiter.allow(x_client_id, x_resource_id)
 
     if not result.allowed:
         stats_manager.record_request(accepted=False)
-        logger.warning(f"RATE LIMITED | client={x_client_id} retry_after={result.retry_after}s")
+        logger.warning(
+            f"RATE LIMITED | client={x_client_id} retry_after={result.retry_after:.2f}s remaining={result.remaining}")
         raise HTTPException(
             status_code=429,
             detail="Too Many Requests",
-            headers={"Retry-After": str(int(result.retry_after))}
+            headers={"Retry-After": str(int(result.retry_after) + 1)}  # +1 to be safe with rounding
         )
 
     # 2. Record Success & Process
     stats_manager.record_request(accepted=True)
-    logger.info(f"ACCEPTED | client={x_client_id} remaining={result.remaining}")
+    logger.info(f"ACCEPTED | client={x_client_id} remaining={result.remaining}/{result.limit}")
 
-    # Simulate LLM latency
-    time.sleep(0.05)
+    time.sleep(0.05)  # Simulate LLM latency
 
     return ChatResponse(
         id=f"chatcmpl-{uuid.uuid4().hex[:8]}",

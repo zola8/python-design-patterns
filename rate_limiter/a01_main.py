@@ -1,5 +1,3 @@
-# https://leetcode.com/project/?detail=rate-limiter
-
 import logging
 import sys
 
