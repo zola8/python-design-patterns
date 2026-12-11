@@ -8,3 +8,4 @@ tenacity
 python-multipart
 pytest
 pytest-asyncio
+pydantic
